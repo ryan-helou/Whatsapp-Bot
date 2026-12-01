@@ -279,3 +279,39 @@ test('a normal connect does not claim a recovery', async () => {
     clock.restore();
   }
 });
+
+test('a network failure reports its real cause, not just "fetch failed"', async () => {
+  const real = global.fetch;
+  const rt = captureRuntime();
+  try {
+    // This is the shape Node actually throws: a bare message hiding the reason.
+    const err = new TypeError('fetch failed');
+    err.cause = Object.assign(new Error('connect ENETUNREACH 2001:67c:4e8::1:443'), { code: 'ENETUNREACH' });
+    global.fetch = async () => { throw err; };
+
+    const a = freshAlert();
+    assert.strictEqual(await a.alert('k', 'hello'), false);
+    const line = rt.logs.find((l) => /not delivered/.test(l));
+    assert.ok(line, 'the failure is logged');
+    assert.match(line, /ENETUNREACH/, 'the underlying cause is surfaced, not swallowed');
+
+    const probe = await a.selfTest();
+    assert.strictEqual(probe.ok, false);
+    assert.match(probe.detail, /ENETUNREACH/, 'the boot check names the cause too');
+  } finally {
+    rt.restore();
+    global.fetch = real;
+  }
+});
+
+test('the boot check reports success with the bot name', async () => {
+  const real = global.fetch;
+  try {
+    global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ result: { username: 'Some_Bot' } }) });
+    const a = freshAlert();
+    const probe = await a.selfTest();
+    assert.deepStrictEqual(probe, { ok: true, detail: '@Some_Bot' });
+  } finally {
+    global.fetch = real;
+  }
+});

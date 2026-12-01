@@ -32,6 +32,15 @@ const OUTAGE_FLAG = path.join(DATA_DIR, 'outage.flag');
 
 const lastSent = new Map();
 
+// Node's fetch reports a bare "fetch failed" and hides the real reason in
+// `cause` — ENETUNREACH, EAI_AGAIN, ECONNREFUSED. Without it you cannot tell a
+// DNS problem from a blocked egress, which is how this went unexplained.
+function describeNetworkError(err) {
+  const cause = err && err.cause;
+  const bits = [err && err.message, cause && (cause.code || cause.message)].filter(Boolean);
+  return [...new Set(bits)].join(' — ') || 'unknown error';
+}
+
 const enabled = () => !!(TOKEN && CHAT_ID);
 
 /**
@@ -65,7 +74,7 @@ async function alert(key, text, { force = false } = {}) {
     }
     return true;
   } catch (err) {
-    console.error(`  ⚠ alert "${key}" not delivered: ${err.message}`);
+    console.error(`  ⚠ alert "${key}" not delivered: ${describeNetworkError(err)}`);
     return false;
   }
 }
@@ -119,7 +128,7 @@ async function selfTest() {
     const name = body?.result?.username;
     return { ok: true, detail: name ? `@${name}` : 'reachable' };
   } catch (err) {
-    return { ok: false, detail: err.message };
+    return { ok: false, detail: describeNetworkError(err) };
   }
 }
 

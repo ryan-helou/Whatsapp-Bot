@@ -2,6 +2,13 @@
 // Sheet, and runs the minute-by-minute scheduler. This is what `npm start` runs
 // and what pm2/Docker keeps alive 24/7.
 
+// Node 17+ returns DNS results in resolver order, so an AAAA record is tried
+// first. Railway's containers routinely have no working IPv6 route, which makes
+// fetch() to an IPv6-capable host (api.telegram.org) fail with a bare "fetch
+// failed" while IPv4-only traffic is fine — exactly the shape of the Dec-2026
+// alerting failure. Prefer IPv4, which is what Node did before v17.
+require('node:dns').setDefaultResultOrder('ipv4first');
+
 const config = require('./src/config');
 const { connect } = require('./src/whatsapp');
 const { loadSchedule } = require('./src/sheet');
