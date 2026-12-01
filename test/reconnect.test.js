@@ -277,3 +277,30 @@ test('OLD code went zombie on a post-link logout; new code does not', async (t) 
     fs.rmSync(oldPath, { force: true });
   }
 });
+
+test('every close logs WHY, so a reconnect loop is diagnosable from the logs', async () => {
+  const clock = installFakeClock();
+  const rt = captureRuntime();
+  try {
+    const { mod, sockets } = loadModule();
+    mod.connect();
+    await flush();
+
+    // A named code is spelled out, not left as a bare number. (401 is excluded
+    // on purpose: a post-link logout takes the fatal path, not the retry path.)
+    sockets[0].emit('connection.update', closeEvent(428));
+    assert.match(rt.logs[rt.logs.length - 1], /code 428/, 'the status code is logged');
+    assert.match(rt.logs[rt.logs.length - 1], /connectionClosed/, 'the code is named');
+
+    clock.tick(10 * 60 * 1000);
+    await flush();
+    sockets[1].emit('connection.update', closeEvent(515));
+    assert.match(rt.logs[rt.logs.length - 1], /code 515.*restartRequired/, 'later closes too');
+
+    // Still carries the backoff information it always did.
+    assert.match(rt.logs[rt.logs.length - 1], /reconnecting in \d+s \(attempt \d+\)/);
+  } finally {
+    rt.restore();
+    clock.restore();
+  }
+});

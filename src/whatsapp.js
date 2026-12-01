@@ -27,6 +27,20 @@ const AUTH_DIR = process.env.AUTH_DIR || path.join(__dirname, '..', 'auth');
 // scan a QR out of the log viewer.
 const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || '').replace(/[^0-9]/g, '');
 
+// Baileys reports a raw number; spell it out so the log is readable at a glance.
+const DISCONNECT_NAMES = {
+  401: 'loggedOut',
+  403: 'forbidden',
+  405: 'notAuthorized/blocked',
+  408: 'timedOut',
+  411: 'multideviceMismatch',
+  428: 'connectionClosed',
+  440: 'connectionReplaced',
+  500: 'badSession',
+  503: 'unavailableService',
+  515: 'restartRequired',
+};
+
 const numEnv = (name, fallback) => {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? v : fallback;
@@ -88,6 +102,7 @@ async function connect(onReady, onLost) {
     let restartPending = false; // guards against two reconnect chains running
     let generation = 0; // only the newest socket may drive the chain
     let offlineSince = Date.now(); // null while the connection is open
+    let lastCloseReason = null; // why the socket last dropped, for the logs/alerts
 
     // Watchdog: the whole point is that a stuck/dead connection must not be
     // survivable. If we're offline past the threshold, take the process down.
@@ -105,13 +120,15 @@ async function connect(onReady, onLost) {
         clearInterval(watchdog);
         console.error(
           `✗ WhatsApp offline for ${downMin} min — exiting so the ` +
-            'host restarts with a clean session.'
+            'host restarts with a clean session.' +
+            (lastCloseReason ? ` Last close: ${lastCloseReason}.` : '')
         );
         markOutage('watchdog restart');
         // Exit whether or not the alert lands, but give it a chance to.
         alert(
           'wa-watchdog-exit',
-          `🔁 WhatsApp bot: offline ${downMin} min, restarting to recover.`,
+          `🔁 WhatsApp bot: offline ${downMin} min, restarting to recover.` +
+            (lastCloseReason ? `\nLast close: ${lastCloseReason}` : ''),
           { force: true }
         ).finally(() => process.exit(1));
         return;
@@ -120,7 +137,11 @@ async function connect(onReady, onLost) {
       if (downMs >= ALERT_OFFLINE_MS) {
         markOutage('connection down');
         // Throttled internally, so a flapping connection can't spam.
-        alert('wa-offline', `⚠️ WhatsApp bot: connection down for ${downMin} min. Scheduled messages are not sending.`);
+        alert(
+          'wa-offline',
+          `⚠️ WhatsApp bot: connection down for ${downMin} min. Scheduled messages are not sending.` +
+            (lastCloseReason ? `\nLast close: ${lastCloseReason}` : '')
+        );
       }
     }, 30000);
     if (watchdog.unref) watchdog.unref();
@@ -136,13 +157,19 @@ async function connect(onReady, onLost) {
       }
     };
 
-    const scheduleRestart = () => {
+    const scheduleRestart = (why) => {
       if (restartPending) return;
       restartPending = true;
       attempts += 1;
+      if (why) lastCloseReason = why;
       const backoff = Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS);
       const delay = backoff + Math.floor(Math.random() * 1000);
-      console.log(`Connection closed, reconnecting in ${Math.round(delay / 1000)}s (attempt ${attempts})…`);
+      // ALWAYS say why. Without the status code a reconnect loop is undiagnosable
+      // from the logs, which is exactly where the Dec-2026 outage left us.
+      console.log(
+        `Connection closed, reconnecting in ${Math.round(delay / 1000)}s (attempt ${attempts})…` +
+          (why ? ` [${why}]` : '')
+      );
       setTimeout(() => {
         restartPending = false;
         start();
@@ -168,7 +195,7 @@ async function connect(onReady, onLost) {
       } catch (err) {
         console.error('Could not open WhatsApp socket:', err.message);
         markOffline();
-        scheduleRestart();
+        scheduleRestart(`socket construction failed: ${err.message}`);
         return;
       }
 
@@ -275,7 +302,14 @@ async function connect(onReady, onLost) {
             return;
           }
 
-          scheduleRestart();
+          const why = [
+            statusCode != null ? `code ${statusCode}` : null,
+            DISCONNECT_NAMES[statusCode],
+            lastDisconnect?.error?.message,
+          ]
+            .filter(Boolean)
+            .join(' ');
+          scheduleRestart(why || 'no reason given');
         }
       });
     };
