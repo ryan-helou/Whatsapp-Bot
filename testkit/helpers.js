@@ -2,6 +2,7 @@
 // via require.cache, and console/process.exit capture. Lets the connection layer
 // be exercised in milliseconds with no network and no real WhatsApp session.
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 const BAILEYS_ID = require.resolve('@whiskeysockets/baileys');
@@ -87,7 +88,14 @@ function makeFakeSocket(registered) {
  * @param {boolean} [opts.reloadAlert] also drop src/alert.js from the cache, so
  *        it re-reads ALERT_* env vars
  */
-function loadModule({ registered = true, onCreate, modulePath = WHATSAPP_SRC, reloadAlert = false } = {}) {
+function loadModule({ registered = true, onCreate, modulePath = WHATSAPP_SRC, reloadAlert = false, keepBackoff = false } = {}) {
+  // The reconnect backoff is persisted to DATA_DIR on purpose, so each test has
+  // to start from a clean slate or it inherits the previous test's attempts.
+  if (!keepBackoff) {
+    try {
+      fs.rmSync(path.join(process.env.DATA_DIR || '', 'reconnect-state.json'), { force: true });
+    } catch (_) { /* nothing to clear */ }
+  }
   const sockets = [];
   let attempt = 0; // counts ATTEMPTS (incl. failed ones), unlike sockets.length
   require.cache[BAILEYS_ID] = {

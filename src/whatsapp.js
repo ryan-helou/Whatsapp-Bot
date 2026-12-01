@@ -62,6 +62,46 @@ const OFFLINE_EXIT_MS = numEnv('OFFLINE_EXIT_MINUTES', 15) * 60 * 1000;
 // problem surfaces in minutes rather than whenever he notices missing messages.
 const ALERT_OFFLINE_MS = numEnv('ALERT_OFFLINE_MINUTES', 5) * 60 * 1000;
 
+// How long a recorded backoff level stays relevant across restarts.
+const BACKOFF_MEMORY_MS = numEnv('RECONNECT_MEMORY_MINUTES', 60) * 60 * 1000;
+
+// The backoff has to OUTLIVE the process. The watchdog deliberately exits on a
+// long outage, and an in-memory counter means every restart begins hammering at
+// 3s again — which is how a 15-minute watchdog cycle turns into a sustained
+// reconnect storm (seen 2026-12-01: 117 attempts across 10 restarts). Keep it on
+// the volume so a restarted process resumes where the last one left off.
+const BACKOFF_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const BACKOFF_FILE = path.join(BACKOFF_DIR, 'reconnect-state.json');
+
+function readBackoff(memoryMs) {
+  try {
+    const s = JSON.parse(fs.readFileSync(BACKOFF_FILE, 'utf8'));
+    if (!s || typeof s.attempts !== 'number' || s.attempts < 0) return 0;
+    // A failure long in the past says nothing about now — start fresh.
+    if (Date.now() - (s.updatedAt || 0) > memoryMs) return 0;
+    return s.attempts;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function writeBackoff(attempts) {
+  try {
+    fs.mkdirSync(BACKOFF_DIR, { recursive: true });
+    fs.writeFileSync(BACKOFF_FILE, JSON.stringify({ attempts, updatedAt: Date.now() }));
+  } catch (_) {
+    /* best effort — never let bookkeeping break the connection */
+  }
+}
+
+function clearBackoff() {
+  try {
+    fs.rmSync(BACKOFF_FILE, { force: true });
+  } catch (_) {
+    /* best effort */
+  }
+}
+
 // Silence Baileys' internal logging; we do our own concise logging.
 const logger = pino({ level: 'silent' });
 
@@ -98,7 +138,7 @@ async function connect(onReady, onLost) {
     let pairingRequested = false;
 
     // Reconnect bookkeeping.
-    let attempts = 0; // consecutive failures since the last successful open
+    let attempts = readBackoff(BACKOFF_MEMORY_MS); // survives restarts; see readBackoff
     let restartPending = false; // guards against two reconnect chains running
     let generation = 0; // only the newest socket may drive the chain
     let offlineSince = Date.now(); // null while the connection is open
@@ -161,6 +201,7 @@ async function connect(onReady, onLost) {
       if (restartPending) return;
       restartPending = true;
       attempts += 1;
+      writeBackoff(attempts);
       if (why) lastCloseReason = why;
       const backoff = Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS);
       const delay = backoff + Math.floor(Math.random() * 1000);
@@ -235,6 +276,7 @@ async function connect(onReady, onLost) {
         if (connection === 'open') {
           console.log('✓ Connected to WhatsApp.');
           attempts = 0;
+          clearBackoff();
           offlineSince = null;
 
           // The flag is on disk, so this still fires when the recovery was a
@@ -314,7 +356,16 @@ async function connect(onReady, onLost) {
       });
     };
 
-    start();
+    if (attempts > 0) {
+      const resume = Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS);
+      console.log(
+        `Picking up where the last run left off (attempt ${attempts}) — first try in ` +
+          `${Math.round(resume / 1000)}s, so a restart loop can't hammer WhatsApp.`
+      );
+      setTimeout(start, resume);
+    } else {
+      start();
+    }
   });
 }
 

@@ -304,3 +304,66 @@ test('every close logs WHY, so a reconnect loop is diagnosable from the logs', a
     clock.restore();
   }
 });
+
+// The Dec-2026 outage: the watchdog exits on a long outage BY DESIGN, so an
+// in-memory backoff resets to 3s on every restart and a 15-minute watchdog
+// cycle becomes a sustained hammer. The backoff has to outlive the process.
+test('the backoff survives a process restart instead of resetting to 3s', async () => {
+  const clock = installFakeClock();
+  const rt = captureRuntime();
+  try {
+    // Process #1 fails repeatedly and climbs the backoff.
+    const first = loadModule();
+    first.mod.connect();
+    await flush();
+    for (let i = 0; i < 4; i++) {
+      first.sockets[first.sockets.length - 1].emit('connection.update', closeEvent(428));
+      clock.tick(10 * 60 * 1000);
+      await flush();
+    }
+    const climbed = /\(attempt (\d+)\)/.exec(rt.logs[rt.logs.length - 1]);
+    assert.ok(Number(climbed[1]) >= 4, 'the first process climbed the backoff');
+
+    // Process #2 boots fresh — it must NOT start over at attempt 1.
+    const logsBefore = rt.logs.length;
+    const second = loadModule({ keepBackoff: true });
+    second.mod.connect();
+    await flush();
+
+    const resumed = rt.logs.slice(logsBefore).join('\n');
+    assert.match(resumed, /Picking up where the last run left off/, 'it resumes the backoff');
+    assert.strictEqual(second.sockets.length, 0, 'and does NOT connect immediately');
+
+    // It does connect once the resumed delay elapses.
+    clock.tick(10 * 60 * 1000);
+    await flush();
+    assert.strictEqual(second.sockets.length, 1, 'it still reconnects, just not instantly');
+  } finally {
+    rt.restore();
+    clock.restore();
+  }
+});
+
+test('a successful connection clears the stored backoff', async () => {
+  const clock = installFakeClock();
+  const rt = captureRuntime();
+  try {
+    const first = loadModule();
+    first.mod.connect();
+    await flush();
+    first.sockets[0].emit('connection.update', closeEvent(428));
+    clock.tick(10 * 60 * 1000);
+    await flush();
+    first.sockets[1].emit('connection.update', { connection: 'open' });
+    await flush();
+
+    // A later process should start clean, not inherit a stale penalty.
+    const second = loadModule({ keepBackoff: true });
+    second.mod.connect();
+    await flush();
+    assert.strictEqual(second.sockets.length, 1, 'connects immediately after a healthy run');
+  } finally {
+    rt.restore();
+    clock.restore();
+  }
+});

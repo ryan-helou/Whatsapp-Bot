@@ -10,6 +10,7 @@ const { Scheduler } = require('./src/scheduler');
 const { startTelegramBot } = require('./src/telegram');
 const { startDailySummary } = require('./src/summary');
 const groups = require('./src/groups');
+const alerts = require('./src/alert');
 const rotations = require('./src/rotations');
 
 let currentSock = null;
@@ -40,6 +41,14 @@ async function main() {
   const { version } = require('./package.json');
   console.log(`WhatsApp Scheduler starting… (v${version})`);
   if (config.dryRun) console.log('DRY RUN mode: messages will be previewed, not sent.');
+
+  // Prove alerting works from inside the container, at boot — not during the
+  // outage it is supposed to report.
+  alerts.selfTest().then((r) => {
+    if (r === null) console.log('Alerting disabled (set ALERT_TELEGRAM_BOT_TOKEN + ALERT_TELEGRAM_CHAT_ID).');
+    else if (r.ok) console.log(`✓ Alerting reachable (${r.detail}).`);
+    else console.error(`✗ ALERTING IS BROKEN — cannot reach Telegram: ${r.detail}. Failures will go unreported.`);
+  });
 
   const store = new Store(config.dataDir);
   groups.load(config.dataDir); // load cached WhatsApp group directory (if any)

@@ -101,4 +101,26 @@ function clearOutage() {
   }
 }
 
-module.exports = { alert, enabled, markOutage, outageInfo, clearOutage };
+/**
+ * Can we actually reach Telegram from HERE? Checked at boot, because the only
+ * time alerting gets exercised is during an outage — and discovering then that
+ * it never worked is how the Dec-2026 outage went unreported. Verifying from a
+ * laptop proves nothing about the container; this runs where it has to work.
+ * @returns {Promise<null|{ok: boolean, detail: string}>} null when not configured
+ */
+async function selfTest() {
+  if (!enabled()) return null;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${TOKEN}/getMe`, {
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    });
+    if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
+    const body = await res.json().catch(() => null);
+    const name = body?.result?.username;
+    return { ok: true, detail: name ? `@${name}` : 'reachable' };
+  } catch (err) {
+    return { ok: false, detail: err.message };
+  }
+}
+
+module.exports = { alert, enabled, markOutage, outageInfo, clearOutage, selfTest };
