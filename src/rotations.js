@@ -8,19 +8,40 @@ const { DateTime } = require('luxon');
 
 let defs = {}; // lowercased name -> definition
 
+function applyDefs(arr, source) {
+  defs = {};
+  for (const r of arr || []) {
+    if (r && r.name && Array.isArray(r.members) && r.members.length && r.anchor) {
+      defs[String(r.name).toLowerCase()] = r;
+    }
+  }
+  const names = Object.keys(defs);
+  if (names.length) console.log(`✓ Rotations loaded from ${source}: ${names.join(', ')}`);
+  else console.error(`✗ No usable rotations in ${source} — {rotation:...} will not render.`);
+}
+
+// The file is deliberately gitignored (it names real people), and `railway up`
+// falls back to .gitignore when there is no .railwayignore — so ignoring it also
+// stopped DEPLOYING it, and production rendered every {rotation:x} as the literal
+// placeholder into real group chats. Reading it from an env var instead removes
+// the coupling between "not in git" and "not in the build".
 function load(file) {
   try {
+    const inline = (process.env.ROTATIONS_JSON || '').trim();
+    if (inline) {
+      applyDefs(JSON.parse(inline), 'ROTATIONS_JSON');
+      return;
+    }
     if (!fs.existsSync(file)) {
       defs = {};
+      console.error(
+        `✗ No rotations loaded: ${file} is missing and ROTATIONS_JSON is unset. ` +
+          'Any {rotation:...} placeholder will fail to render.'
+      );
       return;
     }
     const arr = JSON.parse(fs.readFileSync(file, 'utf8'));
-    defs = {};
-    for (const r of arr || []) {
-      if (r && r.name && Array.isArray(r.members) && r.members.length && r.anchor) {
-        defs[String(r.name).toLowerCase()] = r;
-      }
-    }
+    applyDefs(arr, file);
   } catch (err) {
     console.error('Could not load rotations:', err.message);
     defs = {};

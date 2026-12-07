@@ -80,6 +80,30 @@ class Scheduler {
 
         // Render any dynamic placeholders ({rotation:x}, {next_saturday}, …).
         const toSend = renderEntry(entry, now);
+
+        // A placeholder that didn't resolve means the message would go out with
+        // literal "{rotation:sound}" in it. That reached a real group in Dec 2026
+        // and someone replied asking who "rotation sound" was. Sending nothing is
+        // strictly better than sending nonsense: hold it, say so loudly, and let
+        // the catch-up window retry once the config is fixed.
+        if (toSend.renderErrors && toSend.renderErrors.length) {
+          const why = toSend.renderErrors.join('; ');
+          console.error(`  ✗ NOT sending to ${entry.groupName} (row ${entry.rowNumber}): ${why}`);
+          this.store.markFailed(key, {
+            row: entry.rowNumber,
+            group: entry.groupName,
+            jid: entry.jid,
+            error: why,
+          });
+          alert(
+            `render-failed:${entry.rowNumber}`,
+            `🚨 WhatsApp bot: held a message for ${entry.groupName} (row ${entry.rowNumber}) — ` +
+              `${why}. It would have sent the raw placeholder. Nothing was sent; fix the ` +
+              `rotation config and it will go out within the catch-up window.`
+          );
+          continue;
+        }
+
         const result = await sendEntry(sock, toSend, this.config);
         if (result.ok) {
           console.log(`  ✓ sent to ${entry.groupName} (row ${entry.rowNumber})`);

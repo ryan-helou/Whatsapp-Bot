@@ -159,3 +159,35 @@ test('local rotations.json, when present, is valid and never doubles up', (t) =>
     }
   }
 });
+
+test('ROTATIONS_JSON is used when set, so a gitignored file cannot break the deploy', () => {
+  const prev = process.env.ROTATIONS_JSON;
+  try {
+    process.env.ROTATIONS_JSON = JSON.stringify([
+      { name: 'sound', anchor: '2026-01-05', timezone: TZ, members: ['Xan', 'Yuri'] },
+    ]);
+    // Point at a path that does not exist: the env var must still win.
+    rotations.load(path.join(__dirname, 'no-such-rotations.json'));
+    assert.strictEqual(rotations.currentMember('sound', at('2026-01-05')), 'Xan');
+    assert.strictEqual(rotations.currentMember('sound', at('2026-01-12')), 'Yuri');
+  } finally {
+    if (prev === undefined) delete process.env.ROTATIONS_JSON;
+    else process.env.ROTATIONS_JSON = prev;
+  }
+});
+
+test('a missing config resolves to null, which the sender must treat as fatal', () => {
+  const prev = process.env.ROTATIONS_JSON;
+  const realErr = console.error;
+  console.error = () => {};
+  try {
+    delete process.env.ROTATIONS_JSON;
+    rotations.load(path.join(__dirname, 'no-such-rotations.json'));
+    // null is the signal template.js turns into an unresolved placeholder — the
+    // scheduler must refuse to send that, never paper over it.
+    assert.strictEqual(rotations.currentMember('sound', at('2026-01-05')), null);
+  } finally {
+    console.error = realErr;
+    if (prev !== undefined) process.env.ROTATIONS_JSON = prev;
+  }
+});
